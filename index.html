@@ -410,6 +410,10 @@
       <option value="3">Não existe</option>
     </select>
     <button class="btn btn-gold" id="btnScan">🔍 Verificar / Scan rápido</button>
+    <button class="btn btn-sm" id="btnExportJson" title="Exportar coleção em JSON">⬇ Exportar JSON</button>
+    <button class="btn btn-sm" id="btnImportJson" title="Importar coleção de um ficheiro JSON">⬆ Importar JSON</button>
+    <input type="file" id="importJsonInput" accept="application/json,.json" style="display:none">
+    <button class="btn btn-sm" id="btnResetData" title="Repor dados originais">↺ Repor</button>
   </div>
 
   <div class="meta-strip">
@@ -453,13 +457,14 @@
       <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;margin-bottom:8px;">
         <button type="button" class="btn btn-sm btn-gold" id="btnStartCam">📷 Abrir câmara ao vivo</button>
         <button type="button" class="btn btn-sm" id="btnSnapCam" disabled>Capturar moeda</button>
+        <button type="button" class="btn btn-sm" id="btnZoomToggle" disabled title="Alternar zoom 1x / 2x">1x</button>
         <button type="button" class="btn btn-sm" id="btnStopCam" disabled>Desligar</button>
         <label style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
           <input type="checkbox" id="chkAutoLoop"> Auto-scan (a cada 3s)
         </label>
       </div>
-      <div style="position:relative;display:inline-block;max-width:100%;">
-        <video id="scanVideo" autoplay playsinline muted style="display:none;max-width:100%;max-height:240px;border-radius:12px;border:1px solid var(--line);"></video>
+      <div style="position:relative;display:inline-block;max-width:100%;overflow:hidden;border-radius:12px;">
+        <video id="scanVideo" autoplay playsinline muted style="display:none;max-width:100%;max-height:240px;border-radius:12px;border:1px solid var(--line);transform-origin:center center;transition:transform 0.2s ease;"></video>
         <div id="camReticle" style="display:none;pointer-events:none;position:absolute;inset:0;align-items:center;justify-content:center;">
           <div style="width:128px;height:128px;border-radius:50%;border:2.5px dashed rgba(246,223,140,0.95);box-shadow:0 0 0 999px rgba(0,0,0,0.22);"></div>
         </div>
@@ -909,9 +914,9 @@ window.EuroAlbumAI = {
 };
 
 function handleImageFile(file) {
-  if (!file) return;
+  if (!file || isAnalyzing) return;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     lastImageDataUrl = reader.result;
     const img = document.getElementById("scanPreview");
     img.src = lastImageDataUrl;
@@ -919,7 +924,12 @@ function handleImageFile(file) {
     window.dispatchEvent(new CustomEvent("euroAlbumScanRequest", {
       detail: { fileName: file.name || "clipboard.png", dataUrl: lastImageDataUrl }
     }));
-    analyzeCoinWithGemini(lastImageDataUrl);
+    isAnalyzing = true;
+    try {
+      await analyzeCoinWithGemini(lastImageDataUrl);
+    } finally {
+      isAnalyzing = false;
+    }
   };
   reader.readAsDataURL(file);
 }
@@ -949,8 +959,8 @@ document.getElementById("btnScan").addEventListener("click", () => {
   if (!sYear.value) sYear.value = "2024";
   updateScanUI();
 });
-document.getElementById("btnCloseScan").addEventListener("click", () => scanBackdrop.classList.remove("open"));
-scanBackdrop.addEventListener("click", (e) => { if (e.target === scanBackdrop) scanBackdrop.classList.remove("open"); });
+
+
 sCountry.addEventListener("change", () => updateScanUI());
 sYear.addEventListener("change", () => updateScanUI());
 sDenom.addEventListener("change", () => updateScanUI());
@@ -978,8 +988,11 @@ const scanCanvas = document.getElementById("scanCanvas");
 const camReticle = document.getElementById("camReticle");
 const btnStartCam = document.getElementById("btnStartCam");
 const btnSnapCam = document.getElementById("btnSnapCam");
+const btnZoomToggle = document.getElementById("btnZoomToggle");
 const btnStopCam = document.getElementById("btnStopCam");
 const chkAutoLoop = document.getElementById("chkAutoLoop");
+let zoomFactor = 1;
+let nativeZoomSupported = false;
 
 async function startCamera() {
   try {
@@ -992,7 +1005,19 @@ async function startCamera() {
     scanVideo.style.display = "block";
     camReticle.style.display = "flex";
     btnSnapCam.disabled = false;
+    btnZoomToggle.disabled = false;
     btnStopCam.disabled = false;
+    zoomFactor = 1;
+    nativeZoomSupported = false;
+    const track = camStream.getVideoTracks()[0];
+    if (track && typeof track.getCapabilities === "function") {
+      const caps = track.getCapabilities();
+      if (caps && caps.zoom && caps.zoom.max >= 2) {
+        nativeZoomSupported = true;
+      }
+    }
+    btnZoomToggle.textContent = "1x";
+    scanVideo.style.transform = "scale(1)";
     document.getElementById("aiHookStatus").textContent = "Câmara ativa — coloca a moeda dentro do círculo.";
   } catch (err) {
     document.getElementById("aiHookStatus").textContent =
@@ -1010,8 +1035,33 @@ function stopCamera() {
   scanVideo.srcObject = null;
   scanVideo.style.display = "none";
   camReticle.style.display = "none";
+  zoomFactor = 1;
+  nativeZoomSupported = false;
+  btnZoomToggle.textContent = "1x";
+  btnZoomToggle.disabled = true;
+  scanVideo.style.transform = "scale(1)";
   btnSnapCam.disabled = true;
   btnStopCam.disabled = true;
+}
+
+async function toggleCameraZoom() {
+  if (!camStream) return;
+  const next = zoomFactor === 1 ? 2 : 1;
+  zoomFactor = next;
+  btnZoomToggle.textContent = `${zoomFactor}x`;
+  btnZoomToggle.classList.toggle("btn-gold", zoomFactor === 2);
+
+  let appliedNative = false;
+  const track = camStream.getVideoTracks()[0];
+  if (nativeZoomSupported && track && typeof track.applyConstraints === "function") {
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: zoomFactor }] });
+      appliedNative = true;
+    } catch (e) {
+      nativeZoomSupported = false;
+    }
+  }
+  scanVideo.style.transform = appliedNative ? "scale(1)" : `scale(${zoomFactor})`;
 }
 
 function captureFromCamera() {
@@ -1021,7 +1071,15 @@ function captureFromCamera() {
   scanCanvas.width = w;
   scanCanvas.height = h;
   const ctx = scanCanvas.getContext("2d");
-  ctx.drawImage(scanVideo, 0, 0, w, h);
+  if (zoomFactor === 2 && !nativeZoomSupported) {
+    const sw = w / 2;
+    const sh = h / 2;
+    const sx = (w - sw) / 2;
+    const sy = (h - sh) / 2;
+    ctx.drawImage(scanVideo, sx, sy, sw, sh, 0, 0, w, h);
+  } else {
+    ctx.drawImage(scanVideo, 0, 0, w, h);
+  }
   const dataUrl = scanCanvas.toDataURL("image/jpeg", 0.85);
   lastImageDataUrl = dataUrl;
   const img = document.getElementById("scanPreview");
@@ -1033,6 +1091,7 @@ function captureFromCamera() {
 
 btnStartCam.addEventListener("click", startCamera);
 btnSnapCam.addEventListener("click", captureFromCamera);
+btnZoomToggle.addEventListener("click", toggleCameraZoom);
 btnStopCam.addEventListener("click", stopCamera);
 chkAutoLoop.addEventListener("change", () => {
   if (chkAutoLoop.checked) {
@@ -1045,9 +1104,53 @@ chkAutoLoop.addEventListener("change", () => {
   }
 });
 
-const origCloseScan = () => { stopCamera(); scanBackdrop.classList.remove("open"); };
-document.getElementById("btnCloseScan").onclick = origCloseScan;
-scanBackdrop.onclick = (e) => { if (e.target === scanBackdrop) origCloseScan(); };
+const closeScanModal = () => { stopCamera(); scanBackdrop.classList.remove("open"); };
+document.getElementById("btnCloseScan").addEventListener("click", closeScanModal);
+scanBackdrop.addEventListener("click", (e) => { if (e.target === scanBackdrop) closeScanModal(); });
+
+/* Export / Import JSON & Reset */
+document.getElementById("btnExportJson").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "album-moedas-euro-backup.json";
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+const importJsonInput = document.getElementById("importJsonInput");
+document.getElementById("btnImportJson").addEventListener("click", () => importJsonInput.click());
+importJsonInput.addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(reader.result);
+      if (!Array.isArray(parsed) || !parsed.every(r => r && r.country && r.year && r.coins)) {
+        alert("Ficheiro JSON inválido para este álbum.");
+        return;
+      }
+      records = parsed;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+      renderAll();
+      alert("Coleção importada com sucesso!");
+    } catch (err) {
+      alert("Erro ao ler o ficheiro JSON: " + err.message);
+    } finally {
+      importJsonInput.value = "";
+    }
+  };
+  reader.readAsText(file);
+});
+
+document.getElementById("btnResetData").addEventListener("click", () => {
+  if (!confirm("Repor os dados originais? Todas as alterações locais serão substituídas.")) return;
+  localStorage.removeItem(STORAGE_KEY);
+  records = clone(ORIGINAL_DATA);
+  renderAll();
+});
 
 /* Filters & Legend */
 [fCountry, fDenom, fState, fHideNonExist].forEach(el => el.addEventListener("change", renderAlbum));
