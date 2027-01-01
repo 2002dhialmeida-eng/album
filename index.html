@@ -413,7 +413,6 @@
     <button class="btn btn-sm" id="btnExportJson" title="Exportar coleção em JSON">⬇ Exportar JSON</button>
     <button class="btn btn-sm" id="btnImportJson" title="Importar coleção de um ficheiro JSON">⬆ Importar JSON</button>
     <input type="file" id="importJsonInput" accept="application/json,.json" style="display:none">
-    <button class="btn btn-sm" id="btnResetData" title="Repor dados originais">↺ Repor</button>
   </div>
 
   <div class="meta-strip">
@@ -454,6 +453,20 @@
     </div>
 
     <div class="scan-dropzone" id="scanDropzone">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;margin-bottom:8px;font-size:0.8rem;">
+        <label style="color:var(--muted);">Encaixe (trancar valor):</label>
+        <select id="lockDenom" style="padding:4px 8px;font-size:0.8rem;">
+          <option value="">Automático (IA lê o valor)</option>
+          <option value="2">2,00 € (2€)</option>
+          <option value="1">1,00 € (1€)</option>
+          <option value="0.5">0,50 € (50c)</option>
+          <option value="0.2">0,20 € (20c)</option>
+          <option value="0.1">0,10 € (10c)</option>
+          <option value="0.05">0,05 € (5c)</option>
+          <option value="0.02">0,02 € (2c)</option>
+          <option value="0.01">0,01 € (1c)</option>
+        </select>
+      </div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;margin-bottom:8px;">
         <button type="button" class="btn btn-sm btn-gold" id="btnStartCam">📷 Abrir câmara ao vivo</button>
         <button type="button" class="btn btn-sm" id="btnSnapCam" disabled>Capturar moeda</button>
@@ -899,8 +912,10 @@ async function analyzeCoinWithGemini(dataUrl) {
 
   lastAiMeta = { ...parsed, model: usedModel };
 
+  const lockDenomEl = document.getElementById("lockDenom");
+  const lockedVal = lockDenomEl ? lockDenomEl.value : "";
   const normCountry = normalizeCountry(parsed.country);
-  const normDenom = normalizeDenom(parsed.denom);
+  const normDenom = lockedVal || normalizeDenom(parsed.denom);
   const normYear = Number(parsed.year);
 
   if (normCountry) sCountry.value = normCountry;
@@ -1035,7 +1050,11 @@ async function startCamera() {
   try {
     if (camStream) return;
     camStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" } },
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 }
+      },
       audio: false
     });
     scanVideo.srcObject = camStream;
@@ -1044,18 +1063,31 @@ async function startCamera() {
     btnSnapCam.disabled = false;
     btnZoomToggle.disabled = false;
     btnStopCam.disabled = false;
-    zoomFactor = 1;
+    zoomFactor = 2;
     nativeZoomSupported = false;
     const track = camStream.getVideoTracks()[0];
     if (track && typeof track.getCapabilities === "function") {
       const caps = track.getCapabilities();
+      if (caps && caps.focusMode && caps.focusMode.includes("continuous")) {
+        try { await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) {}
+      }
       if (caps && caps.zoom && caps.zoom.max >= 2) {
         nativeZoomSupported = true;
       }
     }
-    btnZoomToggle.textContent = "1x";
-    scanVideo.style.transform = "scale(1)";
-    document.getElementById("aiHookStatus").textContent = "Câmara ativa — coloca a moeda dentro do círculo.";
+    let appliedNative = false;
+    if (nativeZoomSupported && track && typeof track.applyConstraints === "function") {
+      try {
+        await track.applyConstraints({ advanced: [{ zoom: 2 }] });
+        appliedNative = true;
+      } catch (e) {
+        nativeZoomSupported = false;
+      }
+    }
+    btnZoomToggle.textContent = "2x";
+    btnZoomToggle.classList.add("btn-gold");
+    scanVideo.style.transform = appliedNative ? "scale(1)" : "scale(2)";
+    document.getElementById("aiHookStatus").textContent = "Câmara HD ativa em 2x — coloca a moeda no encaixe.";
   } catch (err) {
     document.getElementById("aiHookStatus").textContent =
       "Não foi possível abrir a câmara (verifica permissões/HTTPS) ou usa a foto/Ctrl+V.";
@@ -1110,14 +1142,14 @@ function captureFromCamera() {
   const cropSide = (zoomFactor === 2 && !nativeZoomSupported) ? Math.round(baseSide / 2) : Math.round(baseSide * 0.8);
   const sx = Math.round((vw - cropSide) / 2);
   const sy = Math.round((vh - cropSide) / 2);
-  const outSize = Math.min(768, cropSide);
+  const outSize = Math.min(1024, cropSide);
 
   scanCanvas.width = outSize;
   scanCanvas.height = outSize;
   const ctx = scanCanvas.getContext("2d");
   ctx.drawImage(scanVideo, sx, sy, cropSide, cropSide, 0, 0, outSize, outSize);
 
-  const dataUrl = scanCanvas.toDataURL("image/jpeg", 0.9);
+  const dataUrl = scanCanvas.toDataURL("image/jpeg", 0.92);
   lastImageDataUrl = dataUrl;
   const img = document.getElementById("scanPreview");
   img.src = dataUrl;
@@ -1180,13 +1212,6 @@ importJsonInput.addEventListener("change", (e) => {
     }
   };
   reader.readAsText(file);
-});
-
-document.getElementById("btnResetData").addEventListener("click", () => {
-  if (!confirm("Repor os dados originais? Todas as alterações locais serão substituídas.")) return;
-  localStorage.removeItem(STORAGE_KEY);
-  records = clone(ORIGINAL_DATA);
-  renderAll();
 });
 
 /* Filters & Legend */
